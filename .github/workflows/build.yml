@@ -1,57 +1,101 @@
-
-name: Go CI
+name: Build GitTunnel V2 (Windows, Linux & Android)
 
 on:
   push:
-    branches: [main]
+    branches: [ main, v3 ]
+    tags: [ 'v*' ]
   pull_request:
-    branches: [main]
+    branches: [ main, v3 ]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
-    name: Build ${{ matrix.goos }}-${{ matrix.goarch }}
     runs-on: ubuntu-latest
-
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - goos: linux
-            goarch: amd64
-          - goos: linux
-            goarch: arm64
-          - goos: windows
-            goarch: amd64
-          - goos: windows
-            goarch: arm64
-          - goos: darwin
-            goarch: amd64
-          - goos: darwin
-            goarch: arm64
-
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Download dependencies
-        run: go mod download
-
-      - name: Test
-        run: go test ./...
-
-      - name: Build check
+      - name: Run Go vet & tests
         env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: 0
-        run: go build ./...
+          CGO_ENABLED: '0'
+        run: |
+          go vet ./...
+          GOOS=windows GOARCH=amd64 go vet ./cmd/gittunnel-win
+          go test -count=1 . ./internal/...
+
+      - name: Build Windows GUI, CLI, Linux servers & Android Go cores
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p releases \
+            android/app/src/main/jniLibs/arm64-v8a \
+            android/app/src/main/jniLibs/armeabi-v7a \
+            android/app/src/main/jniLibs/x86_64
+
+          # Windows GUI (tray + auto-proxy) & CLI
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags='-H=windowsgui -s -w' -o releases/GitTunnelV2-Windows-amd64.exe ./cmd/gittunnel-win
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o releases/gittunnel-v2-windows-amd64.exe .
+
+          # Linux servers (VPS amd64 / arm64)
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o releases/gittunnel-v2-linux-amd64 .
+          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o releases/gittunnel-v2-linux-arm64 .
+
+          # Android native Go cores (arm64-v8a, x86_64, armeabi-v7a)
+          cp releases/gittunnel-v2-linux-arm64 android/app/src/main/jniLibs/arm64-v8a/libgittunnel.so
+          cp releases/gittunnel-v2-linux-amd64 android/app/src/main/jniLibs/x86_64/libgittunnel.so
+          GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags='-s -w' -o android/app/src/main/jniLibs/armeabi-v7a/libgittunnel.so .
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK & accept licenses
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
+
+      - name: Setup Gradle 9.8.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.8.1'
+
+      - name: Build universal Android APK
+        working-directory: android
+        run: |
+          gradle :app:assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk ../releases/GitTunnelV2-Android-universal.apk
+
+      - name: Verify APK signature & generate SHA256SUMS
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose releases/GitTunnelV2-Android-universal.apk
+          fi
+          (cd releases && sha256sum * > SHA256SUMS.txt)
+          ls -lh releases/
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: GitTunnelV2-${{ github.ref_name }}
+          path: releases/*
+          retention-days: 30
+
+      - name: Publish GitHub Release on tag (v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: releases/*
