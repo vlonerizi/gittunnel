@@ -2,6 +2,7 @@
 /bin/
 /releases/
 *.exe
+*.bat
 /gittunnel
 /gittunnel-*
 
