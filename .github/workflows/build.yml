@@ -1,9 +1,6 @@
 name: Build GitTunnel V2 (Windows, Linux & Android)
 
 on:
-  push:
-    branches: [ main, v3 ]
-    tags: [ 'v*' ]
   pull_request:
     branches: [ main, v3 ]
   workflow_dispatch:
