@@ -15,8 +15,18 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout repository (SHA-256 & SHA-1 compatible)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${#GITHUB_SHA}" -eq 64 ]; then
+            git init --object-format=sha256 .
+          else
+            git init .
+          fi
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git fetch --depth 1 origin "${{ github.ref }}"
+          git checkout FETCH_HEAD
 
       - name: Setup Go
         uses: actions/setup-go@v5
