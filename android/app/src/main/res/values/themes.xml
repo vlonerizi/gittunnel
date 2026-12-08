@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.GitTunnel" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0B101B</item>
+        <item name="android:statusBarColor">#0B101B</item>
+        <item name="android:navigationBarColor">#0B101B</item>
+    </style>
+</resources>

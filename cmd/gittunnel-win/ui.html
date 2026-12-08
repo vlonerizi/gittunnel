@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GitTunnel Turbo</title>
+<style>
+  :root {
+    --bg: #0b101b;
+    --card: #131b2c;
+    --card-border: #1f2b44;
+    --text: #edf2ff;
+    --muted: #8a99b8;
+    --accent: #22d382;
+    --accent-glow: rgba(34, 211, 130, 0.32);
+    --amber: #f5b92d;
+    --danger: #f44354;
+    --blue: #3b82f6;
+  }
+  * { box-sizing: border-box; user-select: none; }
+  body {
+    margin: 0; padding: 16px;
+    background: radial-gradient(circle at 50% 0%, #15223d 0%, var(--bg) 62%);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    min-height: 100vh;
+  }
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 14px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; letter-spacing: 0.2px; }
+  .badge {
+    font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px;
+    background: rgba(59,130,246,0.16); color: #7eb6ff; border: 1px solid rgba(59,130,246,0.3);
+  }
+  .tabs {
+    display: flex; gap: 6px; background: var(--card); padding: 4px; border-radius: 12px;
+    border: 1px solid var(--card-border); margin-bottom: 16px;
+  }
+  .tab {
+    flex: 1; border: none; background: transparent; color: var(--muted);
+    padding: 8px; border-radius: 9px; font-size: 13px; font-weight: 600; cursor: pointer;
+    transition: all .15s;
+  }
+  .tab.active { background: #1d2942; color: var(--text); }
+  .panel { display: none; }
+  .panel.active { display: block; }
+
+  .hero {
+    display: flex; flex-direction: column; align-items: center; padding: 14px 0 18px;
+  }
+  .power-wrap { position: relative; margin-bottom: 14px; }
+  .power-btn {
+    width: 132px; height: 132px; border-radius: 50%; border: 3px solid #283757;
+    background: radial-gradient(circle at 30% 25%, #1d2a45, #101829);
+    color: var(--muted); cursor: pointer; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 6px;
+    transition: all .22s ease; box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+  }
+  .power-btn:hover { transform: scale(1.03); border-color: #3c517e; }
+  .power-btn.connected {
+    border-color: var(--accent); color: var(--accent);
+    background: radial-gradient(circle at 30% 25%, #12382c, #0c1f1c);
+    box-shadow: 0 0 36px var(--accent-glow), inset 0 0 20px rgba(34,211,130,0.12);
+  }
+  .power-btn.connecting {
+    border-color: var(--amber); color: var(--amber);
+    animation: pulse 1.2s infinite;
+  }
+  .power-btn.error { border-color: var(--danger); color: var(--danger); }
+  @keyframes pulse {
+    0%,100% { box-shadow: 0 0 12px rgba(245,185,45,0.25); }
+    50% { box-shadow: 0 0 32px rgba(245,185,45,0.55); }
+  }
+  .power-icon { width: 42px; height: 42px; }
+  .power-label { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; }
+  .status-line { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+  .sub-status { font-size: 12px; color: var(--muted); text-align: center; max-width: 360px; word-break: break-word; }
+  .err-box {
+    display: none; width: 100%; margin-top: 10px; padding: 10px 12px; border-radius: 10px;
+    background: rgba(244,67,84,0.12); border: 1px solid rgba(244,67,84,0.35);
+    color: #ff98a2; font-size: 12px; user-select: text; word-break: break-word;
+  }
+
+  .card {
+    background: var(--card); border: 1px solid var(--card-border);
+    border-radius: 14px; padding: 12px 14px; margin-bottom: 12px;
+  }
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .switch { position: relative; width: 46px; height: 26px; flex-shrink: 0; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; inset: 0; background: #263452; border-radius: 26px; cursor: pointer; transition: .2s;
+  }
+  .slider:before {
+    content: ""; position: absolute; width: 20px; height: 20px; left: 3px; top: 3px;
+    background: #fff; border-radius: 50%; transition: .2s;
+  }
+  input:checked + .slider { background: var(--accent); }
+  input:checked + .slider:before { transform: translateX(20px); }
+
+  .metrics {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px;
+  }
+  .metric {
+    background: var(--card); border: 1px solid var(--card-border);
+    border-radius: 12px; padding: 10px 12px;
+  }
+  .metric .k { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  .metric .v { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .metric .s { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .btn {
+    border: 1px solid var(--card-border); background: #18233a; color: var(--text);
+    padding: 9px 10px; border-radius: 10px; font-size: 12px; font-weight: 600;
+    cursor: pointer; transition: .15s;
+  }
+  .btn:hover { background: #213152; }
+  .btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .btn.primary:hover { filter: brightness(1.1); }
+
+  .field { margin-bottom: 10px; }
+  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .field input, .field select {
+    width: 100%; padding: 9px 10px; border-radius: 9px;
+    border: 1px solid var(--card-border); background: #0d1424; color: var(--text);
+    font-size: 13px; outline: none; user-select: text;
+  }
+  .field input:focus, .field select:focus { border-color: var(--blue); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+  .logbox {
+    background: #070b13; border: 1px solid var(--card-border); border-radius: 12px;
+    padding: 10px; height: 420px; overflow-y: auto; font-family: Consolas, monospace;
+    font-size: 11px; line-height: 1.45; color: #b7c8e6; white-space: pre-wrap;
+    word-break: break-word; user-select: text;
+  }
+  .toast {
+    position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+    background: #1e2d4b; border: 1px solid #38558c; color: #fff;
+    padding: 8px 16px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    opacity: 0; pointer-events: none; transition: opacity .2s;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">
+      <span>⚡ GitTunnel V2</span>
+    </div>
+    <span class="badge" id="trBadge">DUAL-PLANE OCI</span>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" onclick="switchTab('main', this)">Главная</button>
+    <button class="tab" onclick="switchTab('settings', this)">Настройки</button>
+    <button class="tab" onclick="switchTab('logs', this)">Логи</button>
+  </div>
+
+  <!-- MAIN TAB -->
+  <div id="tab-main" class="panel active">
+    <div class="hero">
+      <div class="power-wrap">
+        <button id="powerBtn" class="power-btn" onclick="toggleTunnel()">
+          <svg class="power-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M12 2v10"/>
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0"/>
+          </svg>
+          <span class="power-label" id="powerText">ВКЛ</span>
+        </button>
+      </div>
+      <div class="status-line" id="statusLine">Отключён</div>
+      <div class="sub-status" id="subStatus">Нажмите кнопку для запуска туннеля через hub.mos.ru</div>
+      <div class="err-box" id="errBox"></div>
+    </div>
+
+    <div class="card">
+      <div class="row-between">
+        <div>
+          <div style="font-size:13px;font-weight:600">Системный прокси Windows</div>
+          <div style="font-size:11px;color:var(--muted)" id="proxyHint">127.0.0.1:1080 • hub.mos.ru в обходе</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="sysProxyToggle" onchange="toggleSysProxy(this.checked)">
+          <span class="slider"></span>
+        </label>
+      </div>
+    </div>
+
+    <div class="metrics">
+      <div class="metric">
+        <div class="k">Скачивание (RX)</div>
+        <div class="v" id="rxMbps">0.00 Mbps</div>
+        <div class="s" id="rxInfo">poll: 0 ms</div>
+      </div>
+      <div class="metric">
+        <div class="k">Отдача (TX)</div>
+        <div class="v" id="txMbps">0.00 Mbps</div>
+        <div class="s" id="txInfo">push: 0 ms</div>
+      </div>
+      <div class="metric">
+        <div class="k">Активные потоки</div>
+        <div class="v" id="streams">0</div>
+        <div class="s" id="uptime">время: —</div>
+      </div>
+      <div class="metric">
+        <div class="k">Стабильность</div>
+        <div class="v" id="errs">OK</div>
+        <div class="s" id="rlInfo">429: 0 • batches: 0</div>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button class="btn" onclick="copyProxy()">Копировать прокси</button>
+      <button class="btn" onclick="shareAndroid()">Ссылка для Android</button>
+    </div>
+  </div>
+
+  <!-- SETTINGS TAB -->
+  <div id="tab-settings" class="panel">
+    <div class="card">
+      <div class="grid2">
+        <div class="field">
+          <label>Транспорт</label>
+          <select id="cfgTransport">
+            <option value="registry">registry V2 (Dual-Plane, 0% потерь!)</option>
+            <option value="packages">packages (1-RTT, 30+ Mbps)</option>
+            <option value="https">https (Smart HTTP/2 Git)</option>
+            <option value="ssh">ssh (постоянный пул)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Локальный порт</label>
+          <input id="cfgListen" placeholder="127.0.0.1:1080">
+        </div>
+      </div>
+      <div class="field">
+        <label>Git-сервер</label>
+        <input id="cfgServer" placeholder="hub.mos.ru">
+      </div>
+      <div class="field">
+        <label>Репозиторий (логин/проект.git)</label>
+        <input id="cfgRepo" placeholder="username/repository.git">
+      </div>
+      <div class="field">
+        <label>Токен доступа (glpat-...)</label>
+        <input id="cfgToken" type="password" placeholder="glpat-...">
+      </div>
+      <div class="field">
+        <label>Ключ шифрования PSK (ChaCha20-Poly1305)</label>
+        <input id="cfgPSK" type="password" placeholder="общий пароль с сервером">
+      </div>
+      <div class="grid2">
+        <div class="field">
+          <label>Интервал опроса (мс, 0=авто)</label>
+          <input id="cfgPoll" type="number" min="0" value="0">
+        </div>
+        <div class="field">
+          <label>Ветка / префикс</label>
+          <input id="cfgBranch" placeholder="gt2">
+        </div>
+      </div>
+      <div class="row-between" style="margin:8px 0 12px">
+        <span style="font-size:12px;color:var(--muted)">Авто-включение прокси Windows при старте</span>
+        <label class="switch">
+          <input type="checkbox" id="cfgAutoProxy">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="actions">
+        <button class="btn primary" onclick="saveSettings()">Сохранить</button>
+        <button class="btn" onclick="importShare()">Импорт gittunnel://</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- LOGS TAB -->
+  <div id="tab-logs" class="panel">
+    <div class="logbox" id="logBox">Ожидание событий...</div>
+    <div style="margin-top:10px;display:flex;gap:8px">
+      <button class="btn" style="flex:1" onclick="copyLogs()">Копировать логи</button>
+      <button class="btn" onclick="refreshLogs()">Обновить</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast">Готово</div>
+
+<script>
+let currentState = "disconnected";
+let currentListen = "127.0.0.1:1080";
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function switchTab(name, btn) {
+  document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+  btn.classList.add('active');
+  document.getElementById('tab-' + name).classList.add('active');
+  if (name === 'logs') refreshLogs();
+  if (name === 'settings') loadConfig();
+}
+
+function fmtUptime(sec) {
+  if (!sec || sec <= 0) return "время: —";
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  return "время: " + (h > 0 ? h + "ч " : "") + m + "м " + s + "с";
+}
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+async function toggleTunnel() {
+  try {
+    if (currentState === "connected" || currentState === "connecting") {
+      await api('/api/stop', { method: 'POST' });
+    } else {
+      await api('/api/start', { method: 'POST' });
+    }
+    await pollStatus();
+  } catch (e) {
+    toast("Ошибка: " + e.message);
+  }
+}
+
+async function toggleSysProxy(on) {
+  try {
+    await api('/api/sysproxy', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ enabled: on })
+    });
+    toast(on ? "Системный прокси Windows включён" : "Системный прокси Windows выключен");
+  } catch (e) {
+    toast("Ошибка прокси: " + e.message);
+    document.getElementById('sysProxyToggle').checked = !on;
+  }
+}
+
+async function loadConfig() {
+  const cfg = await api('/api/config');
+  document.getElementById('cfgTransport').value = cfg.transport || 'registry';
+  document.getElementById('cfgListen').value = cfg.listen || '127.0.0.1:1080';
+  document.getElementById('cfgServer').value = cfg.gitserver || 'hub.mos.ru';
+  document.getElementById('cfgRepo').value = cfg.repo || '';
+  document.getElementById('cfgToken').value = cfg.token || '';
+  document.getElementById('cfgPSK').value = cfg.psk || '';
+  document.getElementById('cfgPoll').value = cfg.poll_ms || 0;
+  document.getElementById('cfgBranch').value = cfg.branch || 'gt2';
+  document.getElementById('cfgAutoProxy').checked = !!cfg.auto_proxy;
+  currentListen = cfg.listen || '127.0.0.1:1080';
+  document.getElementById('proxyHint').textContent = currentListen + ' • ' + (cfg.gitserver || 'hub.mos.ru') + ' в обходе';
+  document.getElementById('trBadge').textContent = (cfg.transport || 'registry').toUpperCase() + ' V2';
+}
+
+async function saveSettings() {
+  const cfg = {
+    transport: document.getElementById('cfgTransport').value,
+    listen: document.getElementById('cfgListen').value.trim(),
+    gitserver: document.getElementById('cfgServer').value.trim(),
+    repo: document.getElementById('cfgRepo').value.trim(),
+    token: document.getElementById('cfgToken').value.trim(),
+    psk: document.getElementById('cfgPSK').value.trim(),
+    poll_ms: parseInt(document.getElementById('cfgPoll').value || '0', 10),
+    branch: document.getElementById('cfgBranch').value.trim() || 'gt2',
+    auto_proxy: document.getElementById('cfgAutoProxy').checked,
+    http_user: 'oauth2'
+  };
+  try {
+    await api('/api/config', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(cfg)
+    });
+    currentListen = cfg.listen || '127.0.0.1:1080';
+    document.getElementById('trBadge').textContent = cfg.transport.toUpperCase() + ' V2';
+    toast("Настройки сохранены");
+  } catch (e) {
+    toast("Ошибка сохранения: " + e.message);
+  }
+}
+
+async function shareAndroid() {
+  try {
+    const r = await api('/api/share');
+    await navigator.clipboard.writeText(r.uri);
+    toast("Ссылка gittunnel:// скопирована для Android!");
+  } catch (e) {
+    toast("Ошибка экспорта: " + e.message);
+  }
+}
+
+async function importShare() {
+  const s = prompt("Вставьте ссылку gittunnel://... или JSON:");
+  if (!s) return;
+  try {
+    await api('/api/import', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ uri: s })
+    });
+    await loadConfig();
+    toast("Профиль импортирован!");
+  } catch (e) {
+    toast("Неверная ссылка: " + e.message);
+  }
+}
+
+function copyProxy() {
+  navigator.clipboard.writeText(currentListen);
+  toast("Скопировано: " + currentListen);
+}
+
+function copyLogs() {
+  navigator.clipboard.writeText(document.getElementById('logBox').textContent);
+  toast("Логи скопированы");
+}
+
+async function refreshLogs() {
+  try {
+    const r = await api('/api/logs');
+    const box = document.getElementById('logBox');
+    box.textContent = (r.lines && r.lines.length) ? r.lines.join('\n') : 'Логов пока нет...';
+    box.scrollTop = box.scrollHeight;
+  } catch (_) {}
+}
+
+async function pollStatus() {
+  try {
+    const data = await api('/api/status');
+    currentState = data.state;
+    const btn = document.getElementById('powerBtn');
+    const ptxt = document.getElementById('powerText');
+    const sline = document.getElementById('statusLine');
+    const sub = document.getElementById('subStatus');
+    const errBox = document.getElementById('errBox');
+
+    btn.className = 'power-btn ' + data.state;
+    if (data.state === 'connected') {
+      ptxt.textContent = 'ВЫКЛ';
+      sline.textContent = 'Подключено';
+      sline.style.color = 'var(--accent)';
+      sub.textContent = (data.listen || currentListen) + ' • ' + (data.transport_name || '');
+      errBox.style.display = 'none';
+    } else if (data.state === 'connecting') {
+      ptxt.textContent = '...';
+      sline.textContent = 'Подключение к Mos.Hub...';
+      sline.style.color = 'var(--amber)';
+      sub.textContent = 'Инициализация защищённого канала';
+      errBox.style.display = 'none';
+    } else if (data.state === 'error') {
+      ptxt.textContent = 'ПОВТОР';
+      sline.textContent = 'Ошибка подключения';
+      sline.style.color = 'var(--danger)';
+      sub.textContent = 'Проверьте интернет / настройки';
+      errBox.textContent = data.error || 'Неизвестная ошибка';
+      errBox.style.display = 'block';
+    } else {
+      ptxt.textContent = 'ВКЛ';
+      sline.textContent = 'Отключён';
+      sline.style.color = 'var(--text)';
+      sub.textContent = 'Нажмите кнопку для запуска туннеля';
+      errBox.style.display = 'none';
+    }
+
+    document.getElementById('sysProxyToggle').checked = !!data.sys_proxy;
+    document.getElementById('rxMbps').textContent = (data.rx_mbps || 0).toFixed(2) + ' Mbps';
+    document.getElementById('txMbps').textContent = (data.tx_mbps || 0).toFixed(2) + ' Mbps';
+    const st = data.stats || {};
+    document.getElementById('rxInfo').textContent = 'poll: ' + (st.AvgPollMs || 0) + ' ms • fetch: ' + (st.LastFetchMs || 0) + ' ms';
+    document.getElementById('txInfo').textContent = 'push: ' + (st.AvgPushMs || 0) + ' ms • last: ' + (st.LastPushMs || 0) + ' ms';
+    document.getElementById('streams').textContent = st.ActiveStreams || 0;
+    document.getElementById('uptime').textContent = fmtUptime(data.uptime_sec);
+    const totalErrs = (st.PushErrors || 0) + (st.PollErrors || 0);
+    document.getElementById('errs').textContent = totalErrs === 0 ? 'OK' : (totalErrs + ' err');
+    document.getElementById('errs').style.color = totalErrs === 0 ? 'var(--accent)' : 'var(--amber)';
+    document.getElementById('rlInfo').textContent = '429: ' + (st.RateLimits || 0) + ' • retx: ' + (st.Retransmits || 0) + ' • pkts: ' + ((st.TxBatches || 0) + (st.RxBatches || 0));
+
+    if (document.getElementById('tab-logs').classList.contains('active')) {
+      refreshLogs();
+    }
+  } catch (_) {}
+}
+
+loadConfig().then(pollStatus);
+setInterval(pollStatus, 1000);
+</script>
+</body>
+</html>

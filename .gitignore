@@ -1,0 +1,24 @@
+# Build outputs & release binaries (upload releases/* to GitHub Releases)
+/bin/
+/releases/
+*.exe
+/gittunnel
+/gittunnel-*
+
+# Secrets & local configs
+/keys/
+*.key
+*.pem
+*.env
+*.keystore
+*.jks
+config.json
+
+# Android build & local SDK path
+/android/local.properties
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/app/src/main/jniLibs/
+*.apk
+*.aab
