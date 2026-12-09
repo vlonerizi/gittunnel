@@ -19,21 +19,31 @@ import (
 	"unsafe"
 
 	"gittunnel/internal/clientengine"
+	"gittunnel/internal/deployer"
 )
 
 //go:embed ui.html
 var uiHTML []byte
 
+// DeployPrefs stores ONLY non-secret SSH target hints locally (NEVER the SSH password!).
+type DeployPrefs struct {
+	Host string `json:"host"`
+	Port int    `json:"port"`
+	User string `json:"user"`
+}
+
 type App struct {
-	mu       sync.Mutex
-	cfgPath  string
-	portPath string
-	profile  clientengine.Profile
-	engine   *clientengine.Engine
-	sysProxy *SysProxyManager
-	tray     *TrayApp
-	uiURL    string
-	exitOnce sync.Once
+	mu              sync.Mutex
+	cfgPath         string
+	deployPrefsPath string
+	portPath        string
+	profile         clientengine.Profile
+	engine          *clientengine.Engine
+	deployer        *deployer.Manager
+	sysProxy        *SysProxyManager
+	tray            *TrayApp
+	uiURL           string
+	exitOnce        sync.Once
 }
 
 func appDataDir() string {
@@ -63,9 +73,11 @@ func main() {
 
 	dir := appDataDir()
 	app := &App{
-		cfgPath:  filepath.Join(dir, "config.json"),
-		portPath: filepath.Join(dir, "ui.port"),
-		sysProxy: NewSysProxyManager(),
+		cfgPath:         filepath.Join(dir, "config.json"),
+		deployPrefsPath: filepath.Join(dir, "deploy_prefs.json"),
+		portPath:        filepath.Join(dir, "ui.port"),
+		deployer:        deployer.NewManager(),
+		sysProxy:        NewSysProxyManager(),
 	}
 	app.loadProfile()
 
@@ -202,9 +214,61 @@ func (a *App) syncTray() {
 	)
 }
 
+func (a *App) loadDeployPrefs() DeployPrefs {
+	def := DeployPrefs{Port: 22, User: "root"}
+	raw, err := os.ReadFile(a.deployPrefsPath)
+	if err != nil {
+		return def
+	}
+	var p DeployPrefs
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return def
+	}
+	if p.Port <= 0 {
+		p.Port = 22
+	}
+	if strings.TrimSpace(p.User) == "" {
+		p.User = "root"
+	}
+	return p
+}
+
+func (a *App) saveDeployPrefs(p DeployPrefs) {
+	p.Host = strings.TrimSpace(p.Host)
+	p.User = strings.TrimSpace(p.User)
+	if p.User == "" {
+		p.User = "root"
+	}
+	if p.Port <= 0 {
+		p.Port = 22
+	}
+	if raw, err := json.MarshalIndent(p, "", "  "); err == nil {
+		_ = os.WriteFile(a.deployPrefsPath, raw, 0o600)
+	}
+}
+
+func findLocalServerBinDir() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	exeDir := filepath.Dir(exe)
+	for _, candDir := range []string{exeDir, filepath.Join(exeDir, "releases")} {
+		for _, arch := range []string{"amd64", "arm64"} {
+			if st, err := os.Stat(filepath.Join(candDir, "gittunnel-v2-linux-"+arch)); err == nil && !st.IsDir() {
+				return candDir
+			}
+		}
+	}
+	return exeDir
+}
+
 func (a *App) shutdown() {
 	a.exitOnce.Do(func() {
 		_ = a.sysProxy.Disable()
+		if a.deployer != nil {
+			a.deployer.Stop()
+		}
 		if a.engine != nil {
 			a.engine.Stop()
 		}
@@ -323,6 +387,70 @@ func (a *App) serveHTTP(ln net.Listener) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"lines": a.engine.Logs.Lines()})
 	})
+	mux.HandleFunc("/api/deploy/prefs", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(a.loadDeployPrefs())
+	})
+	mux.HandleFunc("/api/deploy/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(a.deployer.Snapshot())
+	})
+	mux.HandleFunc("/api/deploy/stop", func(w http.ResponseWriter, r *http.Request) {
+		a.deployer.Stop()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	mux.HandleFunc("/api/deploy/start", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Host           string `json:"host"`
+			Port           int    `json:"port"`
+			User           string `json:"user"`
+			Password       string `json:"password"`
+			Action         string `json:"action"`
+			AutoWarp       bool   `json:"auto_warp"`
+			ForceReinstall bool   `json:"force_reinstall"`
+			RemoveWarp     bool   `json:"remove_warp"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		// Persist ONLY non-secret host/port/user (NEVER password!)
+		a.saveDeployPrefs(DeployPrefs{Host: body.Host, Port: body.Port, User: body.User})
+
+		a.mu.Lock()
+		prof := a.profile
+		a.mu.Unlock()
+
+		req := deployer.Request{
+			Host:           body.Host,
+			Port:           body.Port,
+			User:           body.User,
+			Password:       body.Password,
+			Action:         body.Action,
+			AutoWarp:       body.AutoWarp,
+			ForceReinstall: body.ForceReinstall,
+			RemoveWarp:     body.RemoveWarp,
+			LocalBinDir:    findLocalServerBinDir(),
+			Transport:      prof.Transport,
+			GitServer:      prof.GitServer,
+			Repo:           prof.UserAndRepo,
+			Token:          prof.Token,
+			HTTPUser:       prof.HTTPUser,
+			PSK:            prof.PSK,
+			Branch:         prof.Branch,
+		}
+		if err := a.deployer.Start(req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
 
 	_ = http.Serve(ln, mux)
 }
@@ -342,7 +470,7 @@ func openAppWindow(targetURL string) {
 		if _, err := os.Stat(bin); err == nil {
 			cmd := exec.Command(bin,
 				"--app="+targetURL,
-				"--window-size=440,730",
+				"--window-size=460,760",
 				"--user-data-dir="+userData,
 				"--no-first-run",
 				"--no-default-browser-check",

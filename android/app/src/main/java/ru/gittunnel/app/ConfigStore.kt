@@ -58,8 +58,32 @@ data class TunnelProfile(
     }
 }
 
+data class DeployPrefs(
+    val host: String = "",
+    val port: Int = 22,
+    val user: String = "root"
+)
+
 object ConfigStore {
     private const val PREFS = "gittunnel_v2_prefs"
+
+    fun loadDeployPrefs(context: Context): DeployPrefs {
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return DeployPrefs(
+            host = sp.getString("deploy_host", "") ?: "",
+            port = sp.getInt("deploy_port", 22).let { if (it in 1..65535) it else 22 },
+            user = (sp.getString("deploy_user", "root") ?: "root").ifBlank { "root" }
+        )
+    }
+
+    // Stores ONLY non-secret SSH target hints (NEVER the SSH password!).
+    fun saveDeployPrefs(context: Context, prefs: DeployPrefs) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("deploy_host", prefs.host.trim())
+            .putInt("deploy_port", if (prefs.port in 1..65535) prefs.port else 22)
+            .putString("deploy_user", prefs.user.trim().ifBlank { "root" })
+            .apply()
+    }
 
     fun load(context: Context): TunnelProfile {
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

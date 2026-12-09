@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +20,7 @@ import (
 
 	"gittunnel/internal/clientengine"
 	codec "gittunnel/internal/crypto"
+	"gittunnel/internal/deployer"
 	"gittunnel/internal/mux"
 	"gittunnel/internal/proxy"
 	"gittunnel/internal/transport"
@@ -59,7 +62,12 @@ func main() {
 	statsInterval := flag.Duration("stats", 10*time.Second, "Periodic stats log interval (0 disables)")
 	tunSock := flag.String("tun-sock", "", "Android VpnService abstract unix socket name for TUN fd handoff")
 	controlAddr := flag.String("control-addr", "", "Optional localhost HTTP API bind address for Android UI telemetry (e.g. 127.0.0.1:18080)")
+	deployCLI := flag.Bool("deploy-cli", false, "Read JSON deployer.Request from stdin and stream NDJSON deployer.Event to stdout")
 	flag.Parse()
+
+	if *deployCLI {
+		os.Exit(runDeployCLI())
+	}
 
 	isServer := strings.EqualFold(*mode, "server")
 	if !isServer && !strings.EqualFold(*mode, "client") {
@@ -258,6 +266,47 @@ func main() {
 		log.Fatalf("proxy serve: %v", err)
 	}
 	log.Printf("[client] shutting down...")
+}
+
+func runDeployCLI() int {
+	var encMu sync.Mutex
+	enc := json.NewEncoder(os.Stdout)
+	emit := func(ev deployer.Event) {
+		encMu.Lock()
+		_ = enc.Encode(ev)
+		encMu.Unlock()
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+	if err != nil {
+		emit(deployer.Event{
+			Type:   "status",
+			Status: deployer.Status{State: "error", Error: fmt.Sprintf("read stdin: %v", err)},
+		})
+		return 1
+	}
+
+	var req deployer.Request
+	if err := json.Unmarshal(raw, &req); err != nil {
+		emit(deployer.Event{
+			Type:   "status",
+			Status: deployer.Status{State: "error", Error: fmt.Sprintf("invalid deploy JSON: %v", err)},
+		})
+		return 1
+	}
+	if req.LocalBinDir == "" {
+		if exe, err := os.Executable(); err == nil {
+			req.LocalBinDir = filepath.Dir(exe)
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := deployer.Run(ctx, req, emit); err != nil {
+		return 1
+	}
+	return 0
 }
 
 func startControlAPI(ctx context.Context, addr string, m *mux.Mux, trName, listenAddr string, tunActive bool) {

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>GitTunnel Turbo</title>
+<title>GitTunnel V2</title>
 <style>
   :root {
     --bg: #0b101b;
@@ -40,8 +40,8 @@
   }
   .tab {
     flex: 1; border: none; background: transparent; color: var(--muted);
-    padding: 8px; border-radius: 9px; font-size: 13px; font-weight: 600; cursor: pointer;
-    transition: all .15s;
+    padding: 8px 4px; border-radius: 9px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+    transition: all .15s; white-space: nowrap;
   }
   .tab.active { background: #1d2942; color: var(--text); }
   .panel { display: none; }
@@ -120,6 +120,50 @@
   .btn:hover { background: #213152; }
   .btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
   .btn.primary:hover { filter: brightness(1.1); }
+  .btn.danger { background: rgba(244,67,84,0.12); border-color: rgba(244,67,84,0.45); color: #ff8e99; }
+  .btn.danger:hover { background: rgba(244,67,84,0.24); }
+  .btn.warn { background: rgba(245,185,45,0.15); border-color: rgba(245,185,45,0.45); color: #ffd46a; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .grid-host { display: grid; grid-template-columns: 2fr 1fr; gap: 10px; }
+  .pass-wrap { position: relative; display: flex; align-items: center; }
+  .pass-wrap input { padding-right: 34px; }
+  .eye-btn {
+    position: absolute; right: 6px; border: none; background: transparent; color: var(--muted);
+    cursor: pointer; font-size: 12px; padding: 4px 6px;
+  }
+  .divider { border-top: 1px solid var(--card-border); margin: 11px 0; }
+  .check-row {
+    display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted);
+    margin-bottom: 8px; cursor: pointer;
+  }
+  .check-row input { width: auto; accent-color: var(--danger); cursor: pointer; }
+  .progress-track {
+    width: 100%; height: 6px; background: #0d1424; border-radius: 999px; overflow: hidden;
+    margin: 7px 0 9px; border: 1px solid var(--card-border);
+  }
+  .progress-fill {
+    height: 100%; width: 0%; background: linear-gradient(90deg, var(--blue), var(--accent));
+    transition: width .25s ease;
+  }
+  .progress-fill.err { background: var(--danger); }
+  .diag-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .chip {
+    font-size: 11px; padding: 3px 8px; border-radius: 8px;
+    background: #0d1424; border: 1px solid var(--card-border); color: var(--muted);
+  }
+  .chip.ok { border-color: rgba(34,211,130,0.45); color: #7af0b8; background: rgba(34,211,130,0.08); }
+  .chip.warn { border-color: rgba(245,185,45,0.45); color: #ffd46a; background: rgba(245,185,45,0.08); }
+  .ok-box {
+    display: none; width: 100%; margin: 6px 0 8px; padding: 9px 11px; border-radius: 10px;
+    background: rgba(34,211,130,0.12); border: 1px solid rgba(34,211,130,0.38);
+    color: #8af5c3; font-size: 11.5px; line-height: 1.4; user-select: text; word-break: break-word;
+  }
+  .dep-logbox {
+    background: #070b13; border: 1px solid var(--card-border); border-radius: 10px;
+    padding: 8px; height: 155px; overflow-y: auto; font-family: Consolas, monospace;
+    font-size: 10.5px; line-height: 1.42; color: #b7c8e6; white-space: pre-wrap;
+    word-break: break-word; user-select: text;
+  }
 
   .field { margin-bottom: 10px; }
   .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
@@ -156,6 +200,7 @@
 
   <div class="tabs">
     <button class="tab active" onclick="switchTab('main', this)">Главная</button>
+    <button class="tab" onclick="switchTab('server', this)">Сервер</button>
     <button class="tab" onclick="switchTab('settings', this)">Настройки</button>
     <button class="tab" onclick="switchTab('logs', this)">Логи</button>
   </div>
@@ -216,6 +261,83 @@
     <div class="actions">
       <button class="btn" onclick="copyProxy()">Копировать прокси</button>
       <button class="btn" onclick="shareAndroid()">Ссылка для Android</button>
+    </div>
+  </div>
+
+  <!-- SERVER AUTO-DEPLOY TAB -->
+  <div id="tab-server" class="panel">
+    <div class="card">
+      <div class="grid-host">
+        <div class="field">
+          <label>IP или домен VPS</label>
+          <input id="depHost" placeholder="1.2.3.4" autocomplete="off">
+        </div>
+        <div class="field">
+          <label>Порт SSH</label>
+          <input id="depPort" type="number" min="1" max="65535" value="22">
+        </div>
+      </div>
+
+      <div class="grid2">
+        <div class="field">
+          <label>Пользователь</label>
+          <input id="depUser" value="root" placeholder="root" autocomplete="off">
+        </div>
+        <div class="field">
+          <label>Пароль SSH</label>
+          <div class="pass-wrap">
+            <input id="depPass" type="password" placeholder="пароль сервера" autocomplete="new-password">
+            <button type="button" class="eye-btn" onclick="toggleDepPass()" id="depEyeBtn" title="Показать/скрыть">👁</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="row-between" style="margin:4px 0 8px">
+        <span style="font-size:12px;color:var(--muted)">Авто-WARP proxy, если нет прямого трафика</span>
+        <label class="switch">
+          <input type="checkbox" id="depAutoWarp" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="row-between" style="margin:0 0 11px">
+        <span style="font-size:12px;color:var(--muted)">Обновить бинарник, если уже установлен</span>
+        <label class="switch">
+          <input type="checkbox" id="depForceReinstall" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="actions" style="margin-bottom:8px">
+        <button class="btn primary" id="depDeployBtn" onclick="startDeploy('deploy')">Установить на VPS</button>
+        <button class="btn" id="depCheckBtn" onclick="startDeploy('check')">Проверить сервер</button>
+      </div>
+
+      <button class="btn warn" id="depStopBtn" style="display:none;width:100%;margin-bottom:8px" onclick="stopDeploy()">Отменить операцию</button>
+
+      <div class="divider"></div>
+
+      <label class="check-row" title="Удалит пакет cloudflare-warp только если он в proxy-режиме; полнотуннельный WARP никогда не трогается">
+        <input type="checkbox" id="depRemoveWarp">
+        <span>При удалении также удалить Cloudflare WARP (только proxy-режим)</span>
+      </label>
+      <button class="btn danger" id="depUninstallBtn" style="width:100%" onclick="confirmUninstall()">Удалить обход с VPS</button>
+    </div>
+
+    <div class="card" id="depCard" style="display:none">
+      <div class="row-between">
+        <div style="font-size:12px;font-weight:600" id="depStepText">Готово</div>
+        <div style="font-size:11px;color:var(--muted)" id="depStepCount">0/0</div>
+      </div>
+      <div class="progress-track"><div class="progress-fill" id="depProgressBar"></div></div>
+
+      <div class="diag-chips" id="depDiagGrid"></div>
+      <div class="ok-box" id="depOkBox"></div>
+      <div class="err-box" id="depErrBox" style="margin:6px 0 8px"></div>
+
+      <div class="dep-logbox" id="depLogBox">Ожидание вывода...</div>
+      <div style="margin-top:7px;display:flex;justify-content:flex-end">
+        <button class="btn" style="padding:5px 10px;font-size:11px" onclick="copyDepLogs()">Копировать лог</button>
+      </div>
     </div>
   </div>
 
@@ -306,6 +428,7 @@ function switchTab(name, btn) {
   document.getElementById('tab-' + name).classList.add('active');
   if (name === 'logs') refreshLogs();
   if (name === 'settings') loadConfig();
+  if (name === 'server') { loadDeployPrefs(); pollDeploy(); }
 }
 
 function fmtUptime(sec) {
@@ -494,8 +617,164 @@ async function pollStatus() {
   } catch (_) {}
 }
 
+let depRunning = false;
+let depPrefsLoaded = false;
+
+function toggleDepPass() {
+  const inp = document.getElementById('depPass');
+  inp.type = inp.type === 'password' ? 'text' : 'password';
+}
+
+async function loadDeployPrefs() {
+  if (depPrefsLoaded) return;
+  try {
+    const p = await api('/api/deploy/prefs');
+    if (p.host && !document.getElementById('depHost').value) {
+      document.getElementById('depHost').value = p.host;
+    }
+    if (p.port) document.getElementById('depPort').value = p.port;
+    if (p.user) document.getElementById('depUser').value = p.user;
+    depPrefsLoaded = true;
+  } catch (_) {}
+}
+
+function confirmUninstall() {
+  const host = document.getElementById('depHost').value.trim() || 'VPS';
+  const rmWarp = document.getElementById('depRemoveWarp').checked;
+  const extra = rmWarp
+    ? '\nТакже будет удалён Cloudflare WARP (только если он работает в proxy-режиме).'
+    : '\nCloudflare WARP, V1, firewall, порты и другие сервисы останутся нетронутыми.';
+  if (!confirm('Удалить GitTunnel V2 с сервера ' + host + '?\nБудут удалены только gittunnel-v2.service, /etc/gittunnel-v2.env и /usr/local/bin/gittunnel-v2.' + extra)) {
+    return;
+  }
+  startDeploy('uninstall');
+}
+
+async function startDeploy(action) {
+  const host = document.getElementById('depHost').value.trim();
+  const port = parseInt(document.getElementById('depPort').value || '22', 10) || 22;
+  const user = document.getElementById('depUser').value.trim() || 'root';
+  const password = document.getElementById('depPass').value;
+  if (!host) { toast('Укажите IP или домен VPS'); return; }
+  if (!password) { toast('Укажите SSH-пароль сервера'); return; }
+
+  const payload = {
+    host, port, user, password, action,
+    auto_warp: document.getElementById('depAutoWarp').checked,
+    force_reinstall: document.getElementById('depForceReinstall').checked,
+    remove_warp: document.getElementById('depRemoveWarp').checked
+  };
+  try {
+    await api('/api/deploy/start', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload)
+    });
+    depRunning = true;
+    await pollDeploy();
+  } catch (e) {
+    toast(e.message.trim());
+  }
+}
+
+async function stopDeploy() {
+  try {
+    await api('/api/deploy/stop', { method: 'POST' });
+    toast('Отмена операции...');
+    await pollDeploy();
+  } catch (e) {
+    toast('Ошибка отмены: ' + e.message);
+  }
+}
+
+function copyDepLogs() {
+  navigator.clipboard.writeText(document.getElementById('depLogBox').textContent);
+  toast('Лог деплоя скопирован');
+}
+
+function renderDepChips(r) {
+  const grid = document.getElementById('depDiagGrid');
+  if (!r || !r.os_pretty) { grid.innerHTML = ''; return; }
+  const chips = [];
+  const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  chips.push('<span class="chip">' + esc(r.os_pretty) + (r.arch ? ' (' + esc(r.arch) + ')' : '') + '</span>');
+  if (r.direct_ok) {
+    chips.push('<span class="chip ok">Прямой трафик OK</span>');
+  } else if (r.using_warp_proxy) {
+    chips.push('<span class="chip ok">WARP ' + esc(r.using_warp_proxy.replace('socks5://','')) + '</span>');
+  } else if (r.warp_ok && r.warp_proxy_port > 0) {
+    chips.push('<span class="chip ok">WARP proxy :' + r.warp_proxy_port + ' OK</span>');
+  } else if (r.direct_git_code) {
+    chips.push('<span class="chip warn">Прямой: ' + esc(r.direct_git_code) + '/' + esc(r.direct_reg_code || '-') + '</span>');
+  }
+  chips.push(r.v2_svc_active
+    ? '<span class="chip ok">gittunnel-v2 активен</span>'
+    : '<span class="chip">gittunnel-v2 не запущен</span>');
+  if (r.v1_svc_active) {
+    chips.push('<span class="chip">V1 не тронут</span>');
+  }
+  grid.innerHTML = chips.join('');
+}
+
+async function pollDeploy() {
+  try {
+    const st = await api('/api/deploy/status');
+    const active = st.state === 'running';
+    depRunning = active;
+
+    document.getElementById('depDeployBtn').disabled = active;
+    document.getElementById('depCheckBtn').disabled = active;
+    document.getElementById('depUninstallBtn').disabled = active;
+    document.getElementById('depStopBtn').style.display = active ? 'block' : 'none';
+
+    const card = document.getElementById('depCard');
+    if (st.state === 'idle' && (!st.logs || st.logs.length === 0)) {
+      card.style.display = 'none';
+      return;
+    }
+    card.style.display = 'block';
+
+    const total = st.total_steps || 1;
+    const step = st.step || 0;
+    const pct = st.state === 'success' ? 100 : Math.min(100, Math.round((step / total) * 100));
+    const bar = document.getElementById('depProgressBar');
+    bar.style.width = pct + '%';
+    bar.className = 'progress-fill' + (st.state === 'error' ? ' err' : '');
+
+    document.getElementById('depStepText').textContent = st.step_title || (st.state === 'success' ? 'Завершено' : 'Выполнение...');
+    document.getElementById('depStepCount').textContent = step + '/' + total;
+
+    renderDepChips(st.report);
+
+    const okBox = document.getElementById('depOkBox');
+    const errBox = document.getElementById('depErrBox');
+    if (st.state === 'success' && st.summary) {
+      okBox.textContent = st.summary;
+      okBox.style.display = 'block';
+      errBox.style.display = 'none';
+    } else if (st.state === 'error' && st.error) {
+      errBox.textContent = st.error;
+      errBox.style.display = 'block';
+      okBox.style.display = 'none';
+    } else {
+      okBox.style.display = 'none';
+      errBox.style.display = 'none';
+    }
+
+    const logBox = document.getElementById('depLogBox');
+    const atBottom = (logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight) < 30;
+    logBox.textContent = (st.logs && st.logs.length) ? st.logs.join('\n') : 'Ожидание вывода...';
+    if (atBottom || active) logBox.scrollTop = logBox.scrollHeight;
+  } catch (_) {}
+}
+
 loadConfig().then(pollStatus);
 setInterval(pollStatus, 1000);
+setInterval(() => {
+  if (depRunning || document.getElementById('tab-server').classList.contains('active')) {
+    pollDeploy();
+  }
+}, 700);
 </script>
 </body>
 </html>

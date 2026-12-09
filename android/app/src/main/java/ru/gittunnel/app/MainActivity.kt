@@ -25,11 +25,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -37,16 +40,24 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -208,7 +219,7 @@ private fun GitTunnelScreen(context: Context, onToggle: () -> Unit) {
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            listOf("Главная", "Настройки", "Логи").forEachIndexed { idx, title ->
+            listOf("Главная", "Сервер", "Настройки", "Логи").forEachIndexed { idx, title ->
                 val selected = tab == idx
                 Box(
                     modifier = Modifier
@@ -222,7 +233,8 @@ private fun GitTunnelScreen(context: Context, onToggle: () -> Unit) {
                     Text(
                         text = title,
                         color = if (selected) TextMain else TextMuted,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
+                        maxLines = 1,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -236,12 +248,13 @@ private fun GitTunnelScreen(context: Context, onToggle: () -> Unit) {
                 profile = imported
                 ConfigStore.save(context, imported)
             }
-            1 -> SettingsTab(context, profile) { updated ->
+            1 -> ServerDeployTab(context, profile)
+            2 -> SettingsTab(context, profile) { updated ->
                 profile = updated
                 ConfigStore.save(context, updated)
                 Toast.makeText(context, "Настройки сохранены", Toast.LENGTH_SHORT).show()
             }
-            2 -> LogsTab(context, ui.logs)
+            3 -> LogsTab(context, ui.logs)
         }
     }
 }
@@ -475,6 +488,447 @@ private fun MetricCard(
             Text(value, color = valueColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Text(sub, color = TextMuted, fontSize = 11.sp)
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ServerDeployTab(
+    context: Context,
+    profile: TunnelProfile
+) {
+    val dep by DeployManager.state.collectAsState()
+    val savedPrefs = remember { ConfigStore.loadDeployPrefs(context) }
+
+    var host by remember { mutableStateOf(savedPrefs.host) }
+    var portStr by remember { mutableStateOf(savedPrefs.port.toString()) }
+    var user by remember { mutableStateOf(savedPrefs.user) }
+    var password by remember { mutableStateOf("") }
+    var showPass by remember { mutableStateOf(false) }
+    var autoWarp by remember { mutableStateOf(true) }
+    var forceReinstall by remember { mutableStateOf(true) }
+    var showUninstallDialog by remember { mutableStateOf(false) }
+    var removeWarpOnUninstall by remember { mutableStateOf(false) }
+
+    val running = dep.state == "running"
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = AccentBlue,
+        unfocusedBorderColor = CardBorder,
+        focusedTextColor = TextMain,
+        unfocusedTextColor = TextMain,
+        focusedLabelColor = AccentBlue,
+        unfocusedLabelColor = TextMuted
+    )
+
+    if (showUninstallDialog) {
+        AlertDialog(
+            onDismissRequest = { showUninstallDialog = false },
+            containerColor = CardDark,
+            titleContentColor = TextMain,
+            textContentColor = TextMuted,
+            title = { Text("Удалить обход с VPS?", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "С сервера ${host.ifBlank { "VPS" }} будут удалены ТОЛЬКО файлы GitTunnel V2: gittunnel-v2.service, /etc/gittunnel-v2.env и /usr/local/bin/gittunnel-v2.\n\nСторонние сервисы, порты, firewall и V1 останутся нетронутыми.",
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { removeWarpOnUninstall = !removeWarpOnUninstall }
+                    ) {
+                        Checkbox(
+                            checked = removeWarpOnUninstall,
+                            onCheckedChange = { removeWarpOnUninstall = it },
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = AccentRed,
+                                uncheckedColor = TextMuted
+                            )
+                        )
+                        Text(
+                            "Также удалить Cloudflare WARP (только если в proxy-режиме)",
+                            color = TextMain,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showUninstallDialog = false
+                        val err = DeployManager.start(
+                            context = context,
+                            host = host,
+                            port = portStr.toIntOrNull() ?: 22,
+                            user = user,
+                            password = password,
+                            action = "uninstall",
+                            autoWarp = false,
+                            forceReinstall = false,
+                            removeWarp = removeWarpOnUninstall,
+                            profile = profile
+                        )
+                        if (err != null) {
+                            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
+                ) {
+                    Text("Удалить", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUninstallDialog = false }) {
+                    Text("Отмена", color = TextMuted)
+                }
+            }
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CardDark),
+            border = BorderStroke(1.dp, CardBorder),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = host,
+                        onValueChange = { host = it },
+                        label = { Text("IP или домен VPS") },
+                        singleLine = true,
+                        enabled = !running,
+                        colors = fieldColors,
+                        modifier = Modifier.weight(2.1f)
+                    )
+                    OutlinedTextField(
+                        value = portStr,
+                        onValueChange = { portStr = it.filter { c -> c.isDigit() }.take(5) },
+                        label = { Text("Порт") },
+                        singleLine = true,
+                        enabled = !running,
+                        colors = fieldColors,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = user,
+                        onValueChange = { user = it },
+                        label = { Text("Пользователь") },
+                        singleLine = true,
+                        enabled = !running,
+                        colors = fieldColors,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Пароль SSH") },
+                        singleLine = true,
+                        enabled = !running,
+                        visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                        colors = fieldColors,
+                        modifier = Modifier.weight(1.45f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Авто-WARP proxy при блокировке прямого доступа", color = TextMuted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = autoWarp,
+                        onCheckedChange = { autoWarp = it },
+                        enabled = !running,
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = AccentGreen)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Обновить бинарник, если уже установлен", color = TextMuted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = forceReinstall,
+                        onCheckedChange = { forceReinstall = it },
+                        enabled = !running,
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = AccentGreen)
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            val err = DeployManager.start(
+                                context = context,
+                                host = host,
+                                port = portStr.toIntOrNull() ?: 22,
+                                user = user,
+                                password = password,
+                                action = "deploy",
+                                autoWarp = autoWarp,
+                                forceReinstall = forceReinstall,
+                                removeWarp = false,
+                                profile = profile
+                            )
+                            if (err != null) Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                        },
+                        enabled = !running,
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Установить", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val err = DeployManager.start(
+                                context = context,
+                                host = host,
+                                port = portStr.toIntOrNull() ?: 22,
+                                user = user,
+                                password = password,
+                                action = "check",
+                                autoWarp = false,
+                                forceReinstall = false,
+                                removeWarp = false,
+                                profile = profile
+                            )
+                            if (err != null) Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                        },
+                        enabled = !running,
+                        border = BorderStroke(1.dp, CardBorder),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Проверить", color = TextMain, fontSize = 13.sp)
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { showPass = !showPass },
+                        border = BorderStroke(1.dp, CardBorder),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (showPass) "Скрыть пароль" else "Показать пароль", color = TextMuted, fontSize = 11.5.sp)
+                    }
+                    if (running) {
+                        OutlinedButton(
+                            onClick = { DeployManager.cancel() },
+                            border = BorderStroke(1.dp, AccentAmber),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Отмена", color = AccentAmber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = CardBorder)
+
+                OutlinedButton(
+                    onClick = {
+                        if (host.isBlank() || password.isBlank()) {
+                            Toast.makeText(context, "Укажите IP и SSH-пароль сервера", Toast.LENGTH_SHORT).show()
+                        } else {
+                            removeWarpOnUninstall = false
+                            showUninstallDialog = true
+                        }
+                    },
+                    enabled = !running,
+                    border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = AccentRed.copy(alpha = 0.10f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Удалить обход с VPS", color = Color(0xFFFF8E99), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
+            }
+        }
+
+        if (dep.state != "idle" || dep.logs.isNotEmpty()) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = CardDark),
+                border = BorderStroke(1.dp, CardBorder),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = dep.stepTitle.ifBlank { "Выполнение..." },
+                            color = TextMain,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${dep.step}/${dep.totalSteps.coerceAtLeast(1)}",
+                            color = TextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+
+                    val progress = when {
+                        dep.state == "success" -> 1f
+                        dep.totalSteps > 0 -> (dep.step.toFloat() / dep.totalSteps.toFloat()).coerceIn(0f, 1f)
+                        else -> 0f
+                    }
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        color = if (dep.state == "error") AccentRed else AccentGreen,
+                        trackColor = Color(0xFF0D1424),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                    )
+
+                    val rep = dep.report
+                    if (rep.osPretty.isNotBlank()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            DiagChip("${rep.osPretty}${if (rep.arch.isNotBlank()) " (${rep.arch})" else ""}", TextMuted, CardBorder)
+                            when {
+                                rep.directOK -> DiagChip("Прямой трафик OK", AccentGreen, AccentGreen.copy(alpha = 0.45f))
+                                rep.usingWarpProxy.isNotBlank() -> DiagChip("WARP ${rep.usingWarpProxy.removePrefix("socks5://")}", AccentGreen, AccentGreen.copy(alpha = 0.45f))
+                                rep.warpOK && rep.warpProxyPort > 0 -> DiagChip("WARP :${rep.warpProxyPort} OK", AccentGreen, AccentGreen.copy(alpha = 0.45f))
+                                rep.directGitCode.isNotBlank() -> DiagChip("Прямой: ${rep.directGitCode}/${rep.directRegCode.ifBlank { "-" }}", AccentAmber, AccentAmber.copy(alpha = 0.45f))
+                            }
+                            if (rep.v2SvcActive) {
+                                DiagChip("gittunnel-v2 активен", AccentGreen, AccentGreen.copy(alpha = 0.45f))
+                            } else {
+                                DiagChip("gittunnel-v2 не запущен", TextMuted, CardBorder)
+                            }
+                            if (rep.v1SvcActive) {
+                                DiagChip("V1 не тронут", TextMuted, CardBorder)
+                            }
+                        }
+                    }
+
+                    if (dep.state == "success" && dep.summary.isNotBlank()) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = AccentGreen.copy(alpha = 0.12f)),
+                            border = BorderStroke(1.dp, AccentGreen.copy(alpha = 0.4f)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = dep.summary,
+                                color = Color(0xFF8AF5C3),
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
+                    if (dep.state == "error" && dep.error.isNotBlank()) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = AccentRed.copy(alpha = 0.14f)),
+                            border = BorderStroke(1.dp, AccentRed.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = dep.error,
+                                color = Color(0xFFFFA3AC),
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF070B13)),
+                        border = BorderStroke(1.dp, CardBorder),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 120.dp, max = 220.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(9.dp)
+                        ) {
+                            Text(
+                                text = if (dep.logs.isEmpty()) "Ожидание вывода..." else dep.logs.joinToString("\n"),
+                                color = Color(0xFFB7C8E6),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.5.sp,
+                                lineHeight = 14.sp
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("gittunnel-deploy-logs", dep.logs.joinToString("\n")))
+                            Toast.makeText(context, "Лог деплоя скопирован", Toast.LENGTH_SHORT).show()
+                        },
+                        border = BorderStroke(1.dp, CardBorder),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Копировать лог деплоя", color = TextMain, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagChip(text: String, textColor: Color, borderColor: Color) {
+    Surface(
+        color = Color(0xFF0D1424),
+        border = BorderStroke(1.dp, borderColor),
+        shape = RoundedCornerShape(8.dp)
+    ) {
+        Text(
+            text = text,
+            color = textColor,
+            fontSize = 11.sp,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
     }
 }
 
