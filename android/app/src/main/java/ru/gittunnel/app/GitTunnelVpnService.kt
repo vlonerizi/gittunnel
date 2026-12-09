@@ -11,6 +11,7 @@ import android.net.LocalServerSocket
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,6 +30,7 @@ import java.net.InetAddress
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class GitTunnelVpnService : VpnService() {
 
@@ -41,6 +43,7 @@ class GitTunnelVpnService : VpnService() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val runSeq = AtomicLong(0L)
     private var tunPfd: ParcelFileDescriptor? = null
     private var coreProc: Process? = null
     private var fdServer: LocalServerSocket? = null
@@ -68,6 +71,9 @@ class GitTunnelVpnService : VpnService() {
     }
 
     private fun startTunnel() {
+        val myRunId = runSeq.incrementAndGet()
+        runnerJob?.cancel()
+        runnerJob = null
         stopResourcesOnly()
         TunnelState.setConnecting()
         TunnelState.appendLog("[android] Запуск VPN-сервиса...")
@@ -128,6 +134,10 @@ class GitTunnelVpnService : VpnService() {
 
                 val pfd = builder.establish()
                     ?: throw IllegalStateException("Не удалось создать TUN (нет разрешения VPN)")
+                if (runSeq.get() != myRunId) {
+                    runCatching { pfd.close() }
+                    return@launch
+                }
                 tunPfd = pfd
 
                 // 2. Start abstract LocalServerSocket BEFORE launching Go core to hand off TUN fd via SCM_RIGHTS.
@@ -187,6 +197,10 @@ class GitTunnelVpnService : VpnService() {
                 }
 
                 val proc = pb.start()
+                if (runSeq.get() != myRunId) {
+                    runCatching { proc.destroy() }
+                    return@launch
+                }
                 coreProc = proc
                 TunnelState.appendLog("[android] Ядро запущено (${profile.transport} -> ${profile.gitServer})")
 
@@ -210,14 +224,22 @@ class GitTunnelVpnService : VpnService() {
                 }
 
                 val code = proc.waitFor()
-                if (isActive && TunnelState.state.value.status != ConnectionStatus.DISCONNECTED) {
-                    val msg = lastErrorLine.ifBlank { "Ядро завершилось с кодом $code" }
-                    TunnelState.setError(msg)
+                if (runSeq.get() == myRunId && isActive && TunnelState.state.value.status != ConnectionStatus.DISCONNECTED) {
+                    if (code == 0 && lastErrorLine.isBlank()) {
+                        TunnelState.appendLog("[android] Ядро штатно остановлено (код 0)")
+                        TunnelState.setDisconnected()
+                    } else {
+                        val msg = lastErrorLine.ifBlank { "Ядро завершилось с кодом $code" }
+                        TunnelState.setError(msg)
+                    }
                     stopResourcesOnly()
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                if (runSeq.get() != myRunId) return@launch
                 val msg = e.message ?: "Ошибка запуска VPN"
                 TunnelState.appendLog("[android] Ошибка: $msg")
                 TunnelState.setError(msg)
@@ -302,6 +324,7 @@ class GitTunnelVpnService : VpnService() {
     }
 
     private fun stopTunnel() {
+        runSeq.incrementAndGet()
         TunnelState.setDisconnected()
         TunnelState.appendLog("[android] Отключение VPN...")
         runnerJob?.cancel()
@@ -317,6 +340,7 @@ class GitTunnelVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        runSeq.incrementAndGet()
         stopResourcesOnly()
         if (TunnelState.state.value.status != ConnectionStatus.ERROR) {
             TunnelState.setDisconnected()

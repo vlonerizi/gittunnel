@@ -37,6 +37,7 @@ type Request struct {
 	CheckOnly      bool   `json:"check_only"`       // legacy alias for Action="check"
 	AutoWarp       bool   `json:"auto_warp"`        // install/configure proxy-only WARP only if direct fails
 	ForceReinstall bool   `json:"force_reinstall"`  // reinstall /usr/local/bin/gittunnel-v2 even if present
+	SkipChecks     bool   `json:"skip_checks"`      // bypass Mos.Hub reachability & active-state checks (for VPN / whitelist setup)
 	RemoveWarp     bool   `json:"remove_warp"`      // uninstall only: also remove proxy-only cloudflare-warp (default false)
 	ReleaseBaseURL string `json:"release_base_url"` // optional override for GitHub Releases download base
 	SourceTarURL   string `json:"source_tar_url"`   // optional fallback source archive URL
@@ -462,6 +463,11 @@ func Run(ctx context.Context, rawReq Request, emit func(Event)) error {
 	}
 	fail := func(err error) error {
 		st.State = "error"
+		if st.Step > 0 {
+			st.StepTitle = fmt.Sprintf("Ошибка на шаге %d/%d", st.Step, totalSteps)
+		} else {
+			st.StepTitle = "Ошибка"
+		}
 		st.Error = err.Error()
 		emit(Event{Type: "status", Status: st})
 		logf("ОШИБКА: %v", err)
@@ -534,6 +540,7 @@ func Run(ctx context.Context, rawReq Request, emit func(Event)) error {
 		}
 		st.Report = report
 		st.State = "success"
+		st.StepTitle = "Удаление завершено"
 		st.Summary = summary
 		emit(Event{Type: "status", Status: st})
 		logf("ГОТОВО! %s", summary)
@@ -542,23 +549,29 @@ func Run(ctx context.Context, rawReq Request, emit func(Event)) error {
 
 	// STEP 3: Connectivity probe from VPS to GitServer + Registry
 	regHost := registryHostFor(req.GitServer)
-	setStep(3, fmt.Sprintf("Проверка прохождения трафика с сервера до %s и %s...", req.GitServer, regHost))
-	if err := probeConnectivity(ctx, runner, &report, req.GitServer, regHost, req.Transport); err != nil {
-		return fail(fmt.Errorf("ошибка проверки доступности: %w", err))
-	}
-	st.Report = report
-	emit(Event{Type: "status", Status: st})
+	if req.SkipChecks && act == "deploy" {
+		setStep(3, fmt.Sprintf("Режим VPN / белые списки: пропускаем проверку доступности %s...", req.GitServer))
+		logf("Проверка доступности %s и %s пропущена по выбору пользователя — продолжаем установку.", req.GitServer, regHost)
+	} else {
+		setStep(3, fmt.Sprintf("Проверка прохождения трафика с сервера до %s и %s...", req.GitServer, regHost))
+		if err := probeConnectivity(ctx, runner, &report, req.GitServer, regHost, req.Transport); err != nil {
+			return fail(fmt.Errorf("ошибка проверки доступности: %w", err))
+		}
+		st.Report = report
+		emit(Event{Type: "status", Status: st})
 
-	logf("Прямой доступ с VPS: %s -> HTTP %s | %s -> HTTP %s | Итог: %v",
-		req.GitServer, report.DirectGitCode, regHost, report.DirectRegCode, report.DirectOK)
-	if report.WarpProxyPort > 0 {
-		logf("Через существующий WARP (127.0.0.1:%d): %s -> HTTP %s | %s -> HTTP %s | Итог: %v",
-			report.WarpProxyPort, req.GitServer, report.WarpGitCode, regHost, report.WarpRegCode, report.WarpOK)
+		logf("Прямой доступ с VPS: %s -> %s | %s -> %s | Итог: %v",
+			req.GitServer, fmtProbeCode(report.DirectGitCode), regHost, fmtProbeCode(report.DirectRegCode), report.DirectOK)
+		if report.WarpProxyPort > 0 {
+			logf("Через существующий WARP (127.0.0.1:%d): %s -> %s | %s -> %s | Итог: %v",
+				report.WarpProxyPort, req.GitServer, fmtProbeCode(report.WarpGitCode), regHost, fmtProbeCode(report.WarpRegCode), report.WarpOK)
+		}
 	}
 
 	if act == "check" {
 		summary := buildDiagnosticSummary(report, req.GitServer)
 		st.State = "success"
+		st.StepTitle = "Диагностика завершена"
 		st.Summary = summary
 		emit(Event{Type: "status", Status: st})
 		logf("Диагностика завершена (ни один файл на сервере не изменён). %s", summary)
@@ -573,33 +586,50 @@ func Run(ctx context.Context, rawReq Request, emit func(Event)) error {
 	}
 
 	// STEP 4: Smart non-destructive WARP decision (ONLY if direct traffic is blocked!)
-	setStep(4, "Настройка маршрута до Git-сервера (WARP ставится только если нет прямого доступа)...")
+	setStep(4, "Настройка маршрута до Git-сервера (WARP ставится только при необходимости)...")
 	proxyURL := ""
 	switch {
-	case report.DirectOK:
+	case !req.SkipChecks && report.DirectOK:
 		logf("Прямой трафик с VPS проходит отлично — WARP НЕ нужен, сеть и порты сервера не трогаем!")
-	case report.WarpOK && report.WarpProxyPort > 0:
+	case (!req.SkipChecks && report.WarpOK && report.WarpProxyPort > 0) || (req.SkipChecks && req.AutoWarp && report.WarpProxyPort > 0):
 		proxyURL = fmt.Sprintf("socks5://127.0.0.1:%d", report.WarpProxyPort)
 		logf("Используем уже работающий WARP proxy на %s — существующая конфигурация WARP не изменена!", proxyURL)
 	case !req.AutoWarp:
-		logf("ВНИМАНИЕ: прямой доступ к %s заблокирован (HTTP %s/%s), авто-установка WARP отключена пользователем.",
-			req.GitServer, report.DirectGitCode, report.DirectRegCode)
+		if req.SkipChecks {
+			logf("Режим без проверки + авто-WARP выключен: ставим gittunnel-v2 напрямую, сеть сервера не трогаем.")
+		} else {
+			logf("ВНИМАНИЕ: прямой доступ к %s заблокирован (HTTP %s/%s), авто-установка WARP отключена пользователем.",
+				req.GitServer, report.DirectGitCode, report.DirectRegCode)
+		}
 	default:
 		portToUse := report.FreeProxyPort
 		if portToUse <= 0 {
 			portToUse = 40000
 		}
-		logf("Прямой доступ с VPS заблокирован — ставим/настраиваем Cloudflare WARP в режиме ТОЛЬКО proxy на свободном 127.0.0.1:%d (основной маршрут, SSH и все порты сервера остаются нетронутыми)...", portToUse)
-		actualPort, werr := ensureWarpProxyOnly(ctx, runner, report, portToUse, req.GitServer, regHost, req.Transport, logf)
-		if werr != nil {
-			return fail(fmt.Errorf("не удалось настроить WARP proxy: %w", werr))
+		if req.SkipChecks {
+			logf("Режим VPN / белые списки: настраиваем изолированный WARP proxy на свободном 127.0.0.1:%d (без проверки Mos.Hub)...", portToUse)
+		} else {
+			logf("Прямой доступ с VPS заблокирован — ставим/настраиваем Cloudflare WARP в режиме ТОЛЬКО proxy на свободном 127.0.0.1:%d (основной маршрут, SSH и все порты сервера остаются нетронутыми)...", portToUse)
 		}
-		report.WarpInstalled = true
-		report.WarpActive = true
-		report.WarpProxyPort = actualPort
-		report.WarpOK = true
-		proxyURL = fmt.Sprintf("socks5://127.0.0.1:%d", actualPort)
-		logf("WARP proxy-only успешно работает на %s — трафик до %s проверен!", proxyURL, req.GitServer)
+		actualPort, werr := ensureWarpProxyOnly(ctx, runner, report, portToUse, req.GitServer, regHost, req.Transport, req.SkipChecks, logf)
+		if werr != nil {
+			if req.SkipChecks {
+				logf("ВНИМАНИЕ (режим без проверки): не удалось настроить WARP proxy (%v) — продолжаем установку gittunnel-v2 без локального proxy.", werr)
+			} else {
+				return fail(fmt.Errorf("не удалось настроить WARP proxy: %w", werr))
+			}
+		} else if actualPort > 0 {
+			report.WarpInstalled = true
+			report.WarpActive = true
+			report.WarpProxyPort = actualPort
+			report.WarpOK = !req.SkipChecks
+			proxyURL = fmt.Sprintf("socks5://127.0.0.1:%d", actualPort)
+			if req.SkipChecks {
+				logf("WARP proxy-only настроен на %s (проверка Mos.Hub пропущена).", proxyURL)
+			} else {
+				logf("WARP proxy-only успешно работает на %s — трафик до %s проверен!", proxyURL, req.GitServer)
+			}
+		}
 	}
 	report.UsingWarpProxy = proxyURL
 	st.Report = report
@@ -607,17 +637,18 @@ func Run(ctx context.Context, rawReq Request, emit func(Event)) error {
 
 	// STEP 5: Install / update /usr/local/bin/gittunnel-v2 cleanly
 	setStep(5, fmt.Sprintf("Установка бинарника gittunnel-v2 (%s)...", report.Arch))
-	if err := ensureServerBinary(ctx, runner, req, report, logf); err != nil {
+	if err := ensureServerBinary(ctx, runner, req, report, proxyURL, logf); err != nil {
 		return fail(fmt.Errorf("не удалось установить бинарник сервера: %w", err))
 	}
 
 	// STEP 6: Write isolated /etc/gittunnel-v2.env + gittunnel-v2.service & verify live startup
 	setStep(6, "Создание изолированного systemd-сервиса gittunnel-v2 и проверка запуска...")
-	if err := installAndVerifyService(ctx, runner, req, proxyURL, logf); err != nil {
+	svcActive, err := installAndVerifyService(ctx, runner, req, proxyURL, logf)
+	if err != nil {
 		return fail(err)
 	}
 	report.V2BinExists = true
-	report.V2SvcActive = true
+	report.V2SvcActive = svcActive
 	st.Report = report
 
 	modeText := "напрямую (без WARP)"
@@ -625,7 +656,12 @@ func Run(ctx context.Context, rawReq Request, emit func(Event)) error {
 		modeText = "через изолированный WARP proxy (" + proxyURL + ")"
 	}
 	st.State = "success"
-	st.Summary = fmt.Sprintf("Сервер GitTunnel V2 запущен на %s (%s), %s. Порты и сторонние конфиги сервера не затронуты.", host, report.Arch, modeText)
+	st.StepTitle = "Установка завершена"
+	if svcActive {
+		st.Summary = fmt.Sprintf("Сервер GitTunnel V2 запущен на %s (%s), %s. Порты и сторонние конфиги сервера не затронуты.", host, report.Arch, modeText)
+	} else {
+		st.Summary = fmt.Sprintf("Сервер GitTunnel V2 установлен на %s (%s), %s и добавлен в автозапуск (Restart=always). Подключится к %s автоматически, как только пройдёт трафик.", host, report.Arch, modeText, req.GitServer)
+	}
 	emit(Event{Type: "status", Status: st})
 	logf("ГОТОВО! %s", st.Summary)
 	return nil
@@ -729,12 +765,16 @@ func probeConnectivity(ctx context.Context, runner *sshRunner, rep *ServerReport
 probe_url() {
   local U="$1"
   local PX="$2"
+  local CODE=""
   if command -v curl >/dev/null 2>&1; then
     if [ -n "$PX" ]; then
-      curl -sS -o /dev/null -w '%%{http_code}' --proxy "$PX" --connect-timeout 6 --max-time 10 "$U" 2>/dev/null || echo "000"
+      CODE="$(curl -sS -o /dev/null -w '%%{http_code}' --proxy "$PX" --connect-timeout 6 --max-time 10 "$U" 2>/dev/null || true)"
     else
-      curl -sS -o /dev/null -w '%%{http_code}' --connect-timeout 5 --max-time 8 "$U" 2>/dev/null || echo "000"
+      CODE="$(curl -sS -o /dev/null -w '%%{http_code}' --connect-timeout 5 --max-time 8 "$U" 2>/dev/null || true)"
     fi
+    CODE="$(printf '%%s' "$CODE" | tr -dc '0-9' | head -c 3)"
+    [ -z "$CODE" ] && CODE="000"
+    echo "$CODE"
   else
     echo "NOCURL"
   fi
@@ -769,12 +809,16 @@ fi
 	return nil
 }
 
-func ensureWarpProxyOnly(ctx context.Context, runner *sshRunner, rep ServerReport, freePort int, gitHost, regHost, trMode string, logf func(string, ...any)) (int, error) {
+func ensureWarpProxyOnly(ctx context.Context, runner *sshRunner, rep ServerReport, freePort int, gitHost, regHost, trMode string, skipProbe bool, logf func(string, ...any)) (int, error) {
 	// Safety check: if warp-cli is already installed & connected in full-tunnel mode, DO NOT touch user's routing!
 	if rep.WarpInstalled && rep.WarpActive {
 		out, _ := runner.run(ctx, `warp-cli --accept-tos settings 2>/dev/null | grep -iE 'Mode:|Proxy port:' || true`)
 		low := strings.ToLower(out)
 		if strings.Contains(low, "mode: warp") && !strings.Contains(low, "proxy") {
+			if skipProbe {
+				logf("На сервере уже включён WARP в полнотуннельном режиме — не трогаем его и продолжаем установку gittunnel-v2 напрямую.")
+				return 0, nil
+			}
 			return 0, errors.New("на сервере уже включён WARP в полнотуннельном режиме — не меняем его, чтобы не затронуть сеть сервера")
 		}
 	}
@@ -840,19 +884,23 @@ echo "WARP_STATUS=$(warp-cli --accept-tos status 2>/dev/null | tr '\n' ' ')"
 		return 0, fmt.Errorf("настройка WARP proxy: %w (%s)", err, tailLines(out, 5))
 	}
 
+	if skipProbe {
+		return freePort, nil
+	}
+
 	// Verify GitServer + Registry actually respond through the new proxy-only WARP!
 	checkRep := ServerReport{WarpProxyPort: freePort}
 	if err := probeConnectivity(ctx, runner, &checkRep, gitHost, regHost, trMode); err != nil {
 		return 0, err
 	}
 	if !checkRep.WarpOK {
-		return 0, fmt.Errorf("WARP proxy на 127.0.0.1:%d не смог достучаться до %s/%s (HTTP %s/%s)",
-			freePort, gitHost, regHost, checkRep.WarpGitCode, checkRep.WarpRegCode)
+		return 0, fmt.Errorf("WARP proxy на 127.0.0.1:%d не смог достучаться до %s/%s (%s / %s). Если сейчас включён VPN или белые списки — включите «Без проверки Mos.Hub»",
+			freePort, gitHost, regHost, fmtProbeCode(checkRep.WarpGitCode), fmtProbeCode(checkRep.WarpRegCode))
 	}
 	return freePort, nil
 }
 
-func ensureServerBinary(ctx context.Context, runner *sshRunner, req Request, rep ServerReport, logf func(string, ...any)) error {
+func ensureServerBinary(ctx context.Context, runner *sshRunner, req Request, rep ServerReport, proxyURL string, logf func(string, ...any)) error {
 	if !req.ForceReinstall && rep.V2BinExists {
 		logf("/usr/local/bin/gittunnel-v2 уже установлен — оставляем текущий бинарник.")
 		return nil
@@ -878,21 +926,27 @@ func ensureServerBinary(ctx context.Context, runner *sshRunner, req Request, rep
 		}
 	}
 
-	// Tier 2: Direct download on the VPS from GitHub Releases (1-2 seconds on VPS 1Gbps link!)
+	// Tier 2: Direct download on the VPS from GitHub Releases (with automatic fallback via WARP proxy if configured)
 	dlURL := req.ReleaseBaseURL + "/" + binName
 	logf("Скачиваем %s напрямую на VPS...", dlURL)
+	proxyFallback := ""
+	if proxyURL != "" {
+		socks5h := strings.Replace(proxyURL, "socks5://", "socks5h://", 1)
+		proxyFallback = fmt.Sprintf(" || curl -fSL --proxy %s --connect-timeout 10 --max-time 60 %s -o /tmp/gittunnel-v2.dl",
+			shellSingleQuote(socks5h), shellSingleQuote(dlURL))
+	}
 	dlScript := fmt.Sprintf(`set -e
 if ! command -v curl >/dev/null 2>&1; then
   if command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null; fi
   if command -v dnf >/dev/null 2>&1; then dnf install -y -q curl ca-certificates >/dev/null; fi
 fi
 rm -f /tmp/gittunnel-v2.dl
-curl -fSL --connect-timeout 10 --max-time 60 %s -o /tmp/gittunnel-v2.dl
+curl -fSL --connect-timeout 10 --max-time 60 %s -o /tmp/gittunnel-v2.dl%s
 # Verify ELF binary magic header
 head -c 4 /tmp/gittunnel-v2.dl | grep -q $'\x7fELF'
 chmod +x /tmp/gittunnel-v2.dl
 mv -f /tmp/gittunnel-v2.dl /usr/local/bin/gittunnel-v2
-`, shellSingleQuote(dlURL))
+`, shellSingleQuote(dlURL), proxyFallback)
 	if _, err := runner.runRoot(ctx, dlScript); err == nil {
 		logf("Бинарник скачан из GitHub Releases в /usr/local/bin/gittunnel-v2")
 		return nil
@@ -930,7 +984,7 @@ func sanitizeEnvValue(s string) string {
 	return strings.TrimSpace(s)
 }
 
-func installAndVerifyService(ctx context.Context, runner *sshRunner, req Request, proxyURL string, logf func(string, ...any)) error {
+func installAndVerifyService(ctx context.Context, runner *sshRunner, req Request, proxyURL string, logf func(string, ...any)) (bool, error) {
 	var envLines []string
 	envLines = append(envLines, "GITTUNNEL_TOKEN="+sanitizeEnvValue(req.Token))
 	if strings.TrimSpace(req.PSK) != "" {
@@ -986,27 +1040,41 @@ systemctl enable gittunnel-v2 >/dev/null 2>&1
 systemctl restart gittunnel-v2
 sleep 3
 STATE="$(systemctl is-active gittunnel-v2 2>/dev/null || echo failed)"
+ENABLED="$(systemctl is-enabled gittunnel-v2 2>/dev/null || echo disabled)"
+FILES_OK="0"
+if [ -x /usr/local/bin/gittunnel-v2 ] && [ -f /etc/gittunnel-v2.env ] && [ -f /etc/systemd/system/gittunnel-v2.service ]; then
+  FILES_OK="1"
+fi
 echo "SVC_STATE=$STATE"
+echo "SVC_ENABLED=$ENABLED"
+echo "FILES_OK=$FILES_OK"
 echo "=== LOGS ==="
 journalctl -u gittunnel-v2 -n 12 --no-pager 2>/dev/null || true
 `, envContent, unitContent)
 
 	out, err := runner.runRoot(ctx, setupScript)
 	if err != nil {
-		return fmt.Errorf("ошибка создания/запуска systemd-сервиса: %w (%s)", err, tailLines(out, 8))
+		return false, fmt.Errorf("ошибка создания/запуска systemd-сервиса: %w (%s)", err, tailLines(out, 8))
 	}
 
 	svcState := ""
+	svcEnabled := ""
+	filesOK := false
 	inLogs := false
 	var svcLogs []string
 	sc := bufio.NewScanner(strings.NewReader(out))
 	for sc.Scan() {
 		line := sc.Text()
-		if strings.HasPrefix(line, "SVC_STATE=") {
+		switch {
+		case strings.HasPrefix(line, "SVC_STATE="):
 			svcState = strings.TrimSpace(strings.TrimPrefix(line, "SVC_STATE="))
-		} else if line == "=== LOGS ===" {
+		case strings.HasPrefix(line, "SVC_ENABLED="):
+			svcEnabled = strings.TrimSpace(strings.TrimPrefix(line, "SVC_ENABLED="))
+		case strings.HasPrefix(line, "FILES_OK="):
+			filesOK = strings.TrimSpace(strings.TrimPrefix(line, "FILES_OK=")) == "1"
+		case line == "=== LOGS ===":
 			inLogs = true
-		} else if inLogs && strings.TrimSpace(line) != "" {
+		case inLogs && strings.TrimSpace(line) != "":
 			svcLogs = append(svcLogs, line)
 		}
 	}
@@ -1014,10 +1082,14 @@ journalctl -u gittunnel-v2 -n 12 --no-pager 2>/dev/null || true
 	for _, l := range svcLogs {
 		logf("[vps] %s", l)
 	}
-	if svcState != "active" {
-		return fmt.Errorf("сервис gittunnel-v2 не запустился (статус: %s). Проверьте токен/репозиторий в логах выше", svcState)
+	if svcState == "active" {
+		return true, nil
 	}
-	return nil
+	if req.SkipChecks && (filesOK || svcEnabled == "enabled") {
+		logf("Сервис gittunnel-v2 установлен и включён в автозапуск (статус: %s — при активном VPN/ограничениях подключится к %s автоматически).", svcState, req.GitServer)
+		return false, nil
+	}
+	return false, fmt.Errorf("сервис gittunnel-v2 не запустился (статус: %s). Если сейчас включён VPN или недоступен Mos.Hub — включите опцию «Без проверки Mos.Hub (режим VPN / белые списки)»", svcState)
 }
 
 // uninstallServer cleanly removes ONLY GitTunnel V2 (unit, env, binary, temp upload files)
@@ -1150,6 +1222,18 @@ echo "WARP_LEFT=$WARP_LEFT"
 	return strings.Join(notes, " • "), nil
 }
 
+func fmtProbeCode(code string) string {
+	c := strings.TrimSpace(code)
+	switch {
+	case c == "", c == "000", strings.Trim(c, "0") == "":
+		return "нет ответа"
+	case c == "NOCURL":
+		return "нет curl"
+	default:
+		return "HTTP " + c
+	}
+}
+
 func buildDiagnosticSummary(r ServerReport, gitServer string) string {
 	var parts []string
 	parts = append(parts, fmt.Sprintf("ОС: %s (%s)", r.OSPretty, r.Arch))
@@ -1158,7 +1242,7 @@ func buildDiagnosticSummary(r ServerReport, gitServer string) string {
 	} else if r.WarpOK && r.WarpProxyPort > 0 {
 		parts = append(parts, fmt.Sprintf("Прямой доступ закрыт, но уже работает WARP proxy на 127.0.0.1:%d — готов к использованию", r.WarpProxyPort))
 	} else {
-		parts = append(parts, fmt.Sprintf("Прямой доступ к %s закрыт (HTTP %s/%s) — при деплое поставится изолированный WARP proxy на свободный 127.0.0.1:%d", gitServer, r.DirectGitCode, r.DirectRegCode, r.FreeProxyPort))
+		parts = append(parts, fmt.Sprintf("Прямой доступ к %s закрыт (%s / %s) — при деплое поставится изолированный WARP proxy на свободный 127.0.0.1:%d", gitServer, fmtProbeCode(r.DirectGitCode), fmtProbeCode(r.DirectRegCode), r.FreeProxyPort))
 	}
 	if r.V2SvcActive {
 		parts = append(parts, "gittunnel-v2 уже запущен")

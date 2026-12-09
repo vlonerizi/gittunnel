@@ -1,8 +1,14 @@
 name: Build GitTunnel V2 (Windows, Linux & Android)
 
 on:
+<<<<<<< HEAD
   release:
     types: [published]
+=======
+  push:
+    branches: [ main, v3 ]
+    tags: [ 'v*' ]
+>>>>>>> 921c05e (Auto deployer update)
   pull_request:
     branches: [ main, v3 ]
   workflow_dispatch:

@@ -4,7 +4,7 @@
 
 Устанавливается и работает **рядом с V1** (отдельный префикс тегов `gt2`, отдельная папка конфига `%APPDATA%\GitTunnelV2`, отдельный Android `applicationId = ru.gittunnel.v2`).
 
-## Что улучшено по сравнению с V1 (да не читайте эту хуйню)
+## Что улучшено по сравнению с V1
 
 | Улучшение | V1 | V2 (Dual-Plane) |
 | --- | --- | --- |
@@ -40,6 +40,11 @@ GITTUNNEL_PSK="ВАШ_ОБЩИЙ_ПАРОЛЬ" \
 
 ### 3. Клиент Android
 Установите `releases/GitTunnelV2-Android-universal.apk` (ставится рядом как отдельное приложение **GitTunnel V2**), нажмите **«Импорт из буфера»** (ссылка `gittunnel://` из Windows V2) и нажмите кнопку включения.
+
+## Сборка из исходников
+```powershell
+.\scripts\build-all.ps1
+```
 
 ## Лицензия
 MIT License — см. [LICENSE](LICENSE).

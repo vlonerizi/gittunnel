@@ -11,7 +11,7 @@ android {
         applicationId = "ru.gittunnel.v2"
         minSdk = 26
         targetSdk = 35
-        versionCode = 34
+        versionCode = 36
         versionName = "3.0.4"
     }
 

@@ -413,6 +413,7 @@ func (a *App) serveHTTP(ln net.Listener) {
 			Action         string `json:"action"`
 			AutoWarp       bool   `json:"auto_warp"`
 			ForceReinstall bool   `json:"force_reinstall"`
+			SkipChecks     bool   `json:"skip_checks"`
 			RemoveWarp     bool   `json:"remove_warp"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -434,6 +435,7 @@ func (a *App) serveHTTP(ln net.Listener) {
 			Action:         body.Action,
 			AutoWarp:       body.AutoWarp,
 			ForceReinstall: body.ForceReinstall,
+			SkipChecks:     body.SkipChecks,
 			RemoveWarp:     body.RemoveWarp,
 			LocalBinDir:    findLocalServerBinDir(),
 			Transport:      prof.Transport,

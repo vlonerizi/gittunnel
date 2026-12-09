@@ -187,7 +187,7 @@ func TestDeployCheckOnlyReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("check failed: %v", err)
 	}
-	if last.State != "success" || last.TotalSteps != 3 {
+	if last.State != "success" || last.TotalSteps != 3 || last.StepTitle != "Диагностика завершена" {
 		t.Fatalf("unexpected status: %+v", last)
 	}
 	if last.Report.Arch != "amd64" || !last.Report.V1SvcActive || last.Report.DirectOK || last.Report.FreeProxyPort != 40001 {
@@ -250,7 +250,7 @@ func TestDeployDirectNoWarp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deploy failed: %v", err)
 	}
-	if last.State != "success" || !last.Report.DirectOK || !last.Report.V2SvcActive || last.Report.UsingWarpProxy != "" {
+	if last.State != "success" || last.StepTitle != "Установка завершена" || !last.Report.DirectOK || !last.Report.V2SvcActive || last.Report.UsingWarpProxy != "" {
 		t.Fatalf("unexpected final status: %+v", last)
 	}
 	if uploadedSize <= 1024*1024 {
@@ -479,7 +479,7 @@ func TestUninstallNonDestructivePreservesV1AndWarp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("uninstall failed: %v", err)
 	}
-	if last.State != "success" || last.Report.V2SvcActive || last.Report.V2BinExists || !last.Report.V1SvcActive || !last.Report.WarpInstalled {
+	if last.State != "success" || last.StepTitle != "Удаление завершено" || last.Report.V2SvcActive || last.Report.V2BinExists || !last.Report.V1SvcActive || !last.Report.WarpInstalled {
 		t.Fatalf("unexpected status after uninstall: %+v", last)
 	}
 	if strings.Contains(rmScript, "/etc/systemd/system/gittunnel.service") || strings.Contains(rmScript, "/etc/gittunnel.env") {
@@ -578,6 +578,167 @@ func TestUninstallWithRemoveWarpProxyOnlyAndFullTunnelGuard(t *testing.T) {
 			if strings.Contains(ex.Stdin, "apt-get remove") {
 				t.Fatalf("must NOT remove full-tunnel WARP package: %+v", ex)
 			}
+		}
+	})
+}
+
+func TestDeploySkipChecksModes(t *testing.T) {
+	t.Run("skips probe and succeeds with activating service while VPN is on", func(t *testing.T) {
+		host, port, recorded, mu := startMockSSHServer(t, "root", "testpass", func(cmd string, stdin []byte) (string, uint32) {
+			if strings.HasPrefix(cmd, "cat > '/tmp/gittunnel-v2.upload'") {
+				return "", 0
+			}
+			s := string(stdin)
+			switch {
+			case strings.Contains(s, "OS_PRETTY="):
+				return "OS_ID=ubuntu\nOS_PRETTY=Ubuntu 24.04\nARCH=amd64\nPKG_MGR=apt\nHAS_SYSTEMD=1\nMEM_FREE_MB=1024\nV2_BIN=0\nV2_SVC=inactive\nV1_SVC=inactive\nWARP_INST=0\nWARP_SVC=inactive\nWARP_PORT=0\nFREE_PORT=40000\n", 0
+			case strings.Contains(s, "probe_url()"):
+				t.Errorf("SkipChecks must NOT probe Mos.Hub: %s", s)
+				return "", 1
+			case strings.Contains(s, "mv -f '/tmp/gittunnel-v2.upload' /usr/local/bin/gittunnel-v2"):
+				return "", 0
+			case strings.Contains(s, "/etc/systemd/system/gittunnel-v2.service"):
+				return "SVC_STATE=activating\nSVC_ENABLED=enabled\nFILES_OK=1\n=== LOGS ===\nretrying connection...\n", 0
+			default:
+				t.Errorf("unexpected script: %q", s)
+				return "", 1
+			}
+		})
+
+		var last Status
+		err := Run(context.Background(), Request{
+			Host:           host,
+			Port:           port,
+			User:           "root",
+			Password:       "testpass",
+			Action:         "deploy",
+			AutoWarp:       false,
+			ForceReinstall: true,
+			SkipChecks:     true,
+			LocalBinDir:    makeDummyLocalBinDir(t),
+			Transport:      "registry",
+			GitServer:      "example.test",
+			Repo:           "demo/tunnel.git",
+			Token:          "tok-123",
+		}, func(ev Event) {
+			if ev.Type == "status" {
+				last = ev.Status
+			}
+		})
+		if err != nil {
+			t.Fatalf("skip-checks deploy failed: %v", err)
+		}
+		if last.State != "success" || !last.Report.V2BinExists || !strings.Contains(last.Summary, "автозапуск") {
+			t.Fatalf("unexpected status: %+v", last)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, ex := range *recorded {
+			if strings.Contains(ex.Stdin, "probe_url()") {
+				t.Fatalf("probe_url must not run in SkipChecks mode")
+			}
+		}
+	})
+
+	t.Run("continues cleanly when full-tunnel WARP already active", func(t *testing.T) {
+		var savedEnv string
+		host, port, _, _ := startMockSSHServer(t, "root", "testpass", func(cmd string, stdin []byte) (string, uint32) {
+			if strings.HasPrefix(cmd, "cat > '/tmp/gittunnel-v2.upload'") {
+				return "", 0
+			}
+			s := string(stdin)
+			switch {
+			case strings.Contains(s, "OS_PRETTY="):
+				return "OS_ID=debian\nOS_PRETTY=Debian 12\nARCH=amd64\nPKG_MGR=apt\nHAS_SYSTEMD=1\nMEM_FREE_MB=1024\nV2_BIN=0\nV2_SVC=inactive\nV1_SVC=inactive\nWARP_INST=1\nWARP_SVC=active\nWARP_PORT=0\nFREE_PORT=40000\n", 0
+			case strings.Contains(s, "warp-cli --accept-tos settings"):
+				return "Mode: Warp\n", 0
+			case strings.Contains(s, "mv -f '/tmp/gittunnel-v2.upload' /usr/local/bin/gittunnel-v2"):
+				return "", 0
+			case strings.Contains(s, "/etc/systemd/system/gittunnel-v2.service"):
+				savedEnv = s
+				return "SVC_STATE=activating\nSVC_ENABLED=enabled\nFILES_OK=1\n=== LOGS ===\n", 0
+			default:
+				t.Errorf("unexpected script: %q", s)
+				return "", 1
+			}
+		})
+
+		err := Run(context.Background(), Request{
+			Host:           host,
+			Port:           port,
+			User:           "root",
+			Password:       "testpass",
+			Action:         "deploy",
+			AutoWarp:       true,
+			ForceReinstall: true,
+			SkipChecks:     true,
+			LocalBinDir:    makeDummyLocalBinDir(t),
+			Transport:      "registry",
+			GitServer:      "example.test",
+			Repo:           "demo/tunnel.git",
+			Token:          "tok-123",
+		}, nil)
+		if err != nil {
+			t.Fatalf("expected clean install without touching full-tunnel WARP, got: %v", err)
+		}
+		if strings.Contains(savedEnv, "HTTPS_PROXY=") {
+			t.Fatalf("should not set HTTPS_PROXY when full-tunnel WARP was left untouched: %s", savedEnv)
+		}
+	})
+
+	t.Run("installs proxy-only WARP without Mos.Hub probe", func(t *testing.T) {
+		var savedEnv string
+		host, port, _, _ := startMockSSHServer(t, "root", "testpass", func(cmd string, stdin []byte) (string, uint32) {
+			if strings.HasPrefix(cmd, "cat > '/tmp/gittunnel-v2.upload'") {
+				return "", 0
+			}
+			s := string(stdin)
+			switch {
+			case strings.Contains(s, "OS_PRETTY="):
+				return "OS_ID=debian\nOS_PRETTY=Debian 12\nARCH=amd64\nPKG_MGR=apt\nHAS_SYSTEMD=1\nMEM_FREE_MB=1024\nV2_BIN=0\nV2_SVC=inactive\nV1_SVC=inactive\nWARP_INST=0\nWARP_SVC=inactive\nWARP_PORT=0\nFREE_PORT=40003\n", 0
+			case strings.Contains(s, "probe_url()"):
+				t.Errorf("SkipChecks must NOT probe Mos.Hub after WARP install")
+				return "", 1
+			case strings.Contains(s, "apt-get install -y -qq cloudflare-warp"):
+				return "", 0
+			case strings.Contains(s, "warp-cli --accept-tos mode proxy"):
+				return "WARP_STATUS=Connected\n", 0
+			case strings.Contains(s, "mv -f '/tmp/gittunnel-v2.upload' /usr/local/bin/gittunnel-v2"):
+				return "", 0
+			case strings.Contains(s, "/etc/systemd/system/gittunnel-v2.service"):
+				savedEnv = s
+				return "SVC_STATE=activating\nSVC_ENABLED=enabled\nFILES_OK=1\n=== LOGS ===\n", 0
+			default:
+				t.Errorf("unexpected script: %q", s)
+				return "", 1
+			}
+		})
+
+		var last Status
+		err := Run(context.Background(), Request{
+			Host:           host,
+			Port:           port,
+			User:           "root",
+			Password:       "testpass",
+			Action:         "deploy",
+			AutoWarp:       true,
+			ForceReinstall: true,
+			SkipChecks:     true,
+			LocalBinDir:    makeDummyLocalBinDir(t),
+			Transport:      "registry",
+			GitServer:      "example.test",
+			Repo:           "demo/tunnel.git",
+			Token:          "tok-123",
+		}, func(ev Event) {
+			if ev.Type == "status" {
+				last = ev.Status
+			}
+		})
+		if err != nil {
+			t.Fatalf("skip-checks + auto-warp failed: %v", err)
+		}
+		if last.Report.UsingWarpProxy != "socks5://127.0.0.1:40003" || !strings.Contains(savedEnv, "HTTPS_PROXY=socks5://127.0.0.1:40003") {
+			t.Fatalf("expected WARP proxy 40003 wired into env, got report=%+v env=%s", last.Report, savedEnv)
 		}
 	})
 }

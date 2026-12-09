@@ -507,6 +507,7 @@ private fun ServerDeployTab(
     var showPass by remember { mutableStateOf(false) }
     var autoWarp by remember { mutableStateOf(true) }
     var forceReinstall by remember { mutableStateOf(true) }
+    var skipChecks by remember { mutableStateOf(false) }
     var showUninstallDialog by remember { mutableStateOf(false) }
     var removeWarpOnUninstall by remember { mutableStateOf(false) }
 
@@ -678,6 +679,20 @@ private fun ServerDeployTab(
                     )
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Без проверки Mos.Hub (VPN / белые списки)", color = TextMuted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = skipChecks,
+                        onCheckedChange = { skipChecks = it },
+                        enabled = !running,
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = AccentGreen)
+                    )
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = {
@@ -690,6 +705,7 @@ private fun ServerDeployTab(
                                 action = "deploy",
                                 autoWarp = autoWarp,
                                 forceReinstall = forceReinstall,
+                                skipChecks = skipChecks,
                                 removeWarp = false,
                                 profile = profile
                             )
@@ -827,7 +843,12 @@ private fun ServerDeployTab(
                                 rep.directOK -> DiagChip("Прямой трафик OK", AccentGreen, AccentGreen.copy(alpha = 0.45f))
                                 rep.usingWarpProxy.isNotBlank() -> DiagChip("WARP ${rep.usingWarpProxy.removePrefix("socks5://")}", AccentGreen, AccentGreen.copy(alpha = 0.45f))
                                 rep.warpOK && rep.warpProxyPort > 0 -> DiagChip("WARP :${rep.warpProxyPort} OK", AccentGreen, AccentGreen.copy(alpha = 0.45f))
-                                rep.directGitCode.isNotBlank() -> DiagChip("Прямой: ${rep.directGitCode}/${rep.directRegCode.ifBlank { "-" }}", AccentAmber, AccentAmber.copy(alpha = 0.45f))
+                                rep.directGitCode.isNotBlank() -> {
+                                    val g = rep.directGitCode.trimStart('0')
+                                    val rg = rep.directRegCode.trimStart('0')
+                                    val label = if (g.isEmpty() && rg.isEmpty()) "Прямой: нет доступа" else "Прямой: HTTP ${g.ifEmpty { "—" }}/${rg.ifEmpty { "—" }}"
+                                    DiagChip(label, AccentAmber, AccentAmber.copy(alpha = 0.45f))
+                                }
                             }
                             if (rep.v2SvcActive) {
                                 DiagChip("gittunnel-v2 активен", AccentGreen, AccentGreen.copy(alpha = 0.45f))

@@ -66,6 +66,7 @@ object DeployManager {
         action: String,
         autoWarp: Boolean,
         forceReinstall: Boolean,
+        skipChecks: Boolean = false,
         removeWarp: Boolean,
         profile: TunnelProfile
     ): String? {
@@ -152,6 +153,7 @@ object DeployManager {
                     put("action", action)
                     put("auto_warp", autoWarp)
                     put("force_reinstall", forceReinstall)
+                    put("skip_checks", skipChecks)
                     put("remove_warp", removeWarp)
                     put("transport", profile.transport.ifBlank { "registry" })
                     put("gitserver", profile.gitServer.ifBlank { "hub.mos.ru" })

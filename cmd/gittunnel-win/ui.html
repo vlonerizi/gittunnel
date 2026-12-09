@@ -299,10 +299,17 @@
           <span class="slider"></span>
         </label>
       </div>
-      <div class="row-between" style="margin:0 0 11px">
+      <div class="row-between" style="margin:0 0 8px">
         <span style="font-size:12px;color:var(--muted)">Обновить бинарник, если уже установлен</span>
         <label class="switch">
           <input type="checkbox" id="depForceReinstall" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="row-between" style="margin:0 0 11px" title="Продолжит установку даже если Mos.Hub сейчас недоступен (при включённом VPN или белых списках)">
+        <span style="font-size:12px;color:var(--muted)">Без проверки Mos.Hub (VPN / белые списки)</span>
+        <label class="switch">
+          <input type="checkbox" id="depSkipChecks">
           <span class="slider"></span>
         </label>
       </div>
@@ -662,6 +669,7 @@ async function startDeploy(action) {
     host, port, user, password, action,
     auto_warp: document.getElementById('depAutoWarp').checked,
     force_reinstall: document.getElementById('depForceReinstall').checked,
+    skip_checks: document.getElementById('depSkipChecks').checked,
     remove_warp: document.getElementById('depRemoveWarp').checked
   };
   try {
@@ -705,7 +713,10 @@ function renderDepChips(r) {
   } else if (r.warp_ok && r.warp_proxy_port > 0) {
     chips.push('<span class="chip ok">WARP proxy :' + r.warp_proxy_port + ' OK</span>');
   } else if (r.direct_git_code) {
-    chips.push('<span class="chip warn">Прямой: ' + esc(r.direct_git_code) + '/' + esc(r.direct_reg_code || '-') + '</span>');
+    const g = r.direct_git_code.replace(/^0+$/, '');
+    const rg = (r.direct_reg_code || '').replace(/^0+$/, '');
+    const label = (!g && !rg) ? 'Прямой: нет доступа' : ('Прямой: HTTP ' + (g || '—') + '/' + (rg || '—'));
+    chips.push('<span class="chip warn">' + esc(label) + '</span>');
   }
   chips.push(r.v2_svc_active
     ? '<span class="chip ok">gittunnel-v2 активен</span>'
